@@ -84,6 +84,60 @@ Engine 修复后，较低入场 Delta（0.55–0.60）搭配较早收割（0.80�
 
 ---
 
+## QuantConnect Backtest on Real Option Quotes (Dec 2026) · QuantConnect 真实期权报价回测（2026-12）
+
+The strategy was ported to QuantConnect LEAN ([`qc/main.py`](qc/main.py)) and run on QC's historical QQQ option data instead of BSM/MJD model prices.
+策略移植到 QuantConnect LEAN（[`qc/main.py`](qc/main.py)），用 QC 的真实 QQQ 期权历史数据代替 BSM/MJD 模型价格。
+
+**How the port works · 移植方式**
+
+- **Contract selection · 选合约：** QC's daily option chain supplies the real deltas. The algorithm picks the latest quarterly expiry with DTE in [650, 800] and the strike nearest the target delta, with the same entry, harvest, forced-roll and snipe rules as `config.py`.
+  用 QC 每日期权链里的真实 Delta，选 DTE 在 [650, 800] 内最晚的季度到期日、Delta 最接近目标的行权价；入场、收割、强制展期、逆势狙击规则与 `config.py` 一致。
+- **Marking and fills · 估值与成交：** contracts are subscribed at hourly resolution and fill at the real bid/ask, with IB option commissions. Decisions run once a day at 10:01 ET, after the first hourly bar, whose open is the day's open, and use the previous close's deltas.
+  合约按小时线订阅，按真实买卖价成交，计 IB 期权佣金；每天 10:01（美东）决策一次，用第一根小时线的开盘价判断跳空，Delta 取前一日收盘。
+- **Two safety rules not in the original · 原版没有的两条保护：** (1) any contract within 30 days of expiry is sold, so nothing is auto-exercised into margined QQQ shares; (2) a contract with no quote in the last 5 days is not traded.
+  （1）距到期 30 天内强制卖出，避免被自动行权成保证金买入的 QQQ 正股；（2）5 天内没有报价的合约不交易。
+- $100,000 starting capital, idle cash earns nothing. Sharpe uses QC's Treasury risk-free rate.
+  初始 $100,000，现金不计息；夏普使用 QC 国债无风险利率。
+
+| Strategy · 策略 | Full 2012 → 2026-12<br>CAGR / Max DD / Sharpe | In-sample 2012 → 2018 | Out-of-sample 2019 → 2026-12 | Final value · 终值 | Orders |
+|---|---|---|---|---:|---:|
+| QQQ buy & hold | 18.60% / −35.1% / 0.70 | 16.46% / −22.7% / **0.83** | 20.41% / −34.8% / 0.65 | $1,280,758 | 1 |
+| Infinite Roll, entry Δ 0.70 / harvest Δ 0.90 (default) | 30.06% / −79.3% / 0.70 | 21.38% / −51.1% / 0.72 | 30.96% / −71.3% / 0.68 | $5,085,012 | 533 |
+| Infinite Roll, entry Δ 0.70 / harvest Δ 0.95 (in-sample pick) | **31.20%** / −79.8% / **0.71** | **24.17%** / −49.9% / 0.78 | **31.91%** / −67.8% / **0.71** | $5,792,947 | 448 |
+
+Calendar-year returns of the default run · 默认参数逐年收益: 2013 +73%, 2017 +55%, 2018 −13%, 2019 +98%, 2020 +160%, 2021 +72%, **2022 −77%**, 2023 +193%, 2024 +3%, 2025 +104%.
+
+**Simple optimisation · 简单参数优化：** 9 LEAN backtests on 2012–2018 only, with entry Δ ∈ {0.60, 0.70, 0.80} × harvest Δ ∈ {0.85, 0.90, 0.95}. The best in-sample Sharpe was 0.70 / 0.95 (0.78). It was then run untouched on 2019–2026.
+只用 2012–2018 跑了 9 组 LEAN 回测（入场 Δ × 收割 Δ），样本内夏普最高的是 0.70 / 0.95（0.78），再原样跑 2019–2026 样本外。
+
+| Entry Δ \ Harvest Δ | 0.85 | 0.90 | 0.95 |
+|---|---|---|---|
+| 0.60 | 29.27% / −58.5% / 0.74 | 30.41% / −62.1% / 0.76 | 30.67% / −57.4% / 0.78 |
+| 0.70 | 21.10% / −48.8% / 0.74 | 21.38% / −51.1% / 0.72 | **24.17% / −49.9% / 0.78** |
+| 0.80 | 12.27% / −46.7% / 0.49 | 18.05% / −47.4% / 0.65 | 18.42% / −45.7% / 0.67 |
+
+(in-sample 2012–2018, CAGR / Max DD / Sharpe · 样本内，年化 / 最大回撤 / 夏普)
+
+**Findings · 结论**
+
+1. **On real quotes the strategy behaves like about 1.8× leveraged QQQ, not like a source of extra edge.** Its daily beta to QQQ is about 1.8 (correlation 0.77). CAGR is about 30% against 18.6%, but the Sharpe ratio is the same as buy-and-hold (0.70 vs 0.70), and 2022 cost −77% (QQQ −33%).
+   **在真实报价下，它更像约 1.8 倍杠杆的 QQQ，而不是额外的超额收益来源**：对 QQQ 的日 beta 约 1.8（相关 0.77），年化约 30% vs 18.6%，但夏普与长持相同（0.70 vs 0.70），2022 年亏 77%（QQQ −33%）。
+2. **The local BSM/MJD results are optimistic.** The 2010-start BSM run shows 54.5% CAGR. Real option prices, bid/ask fills and the 2012 start give about 30%, with a similar max drawdown (about −80%).
+   **本地 BSM/MJD 结果偏乐观**：2010 年起 BSM 显示 54.5% 年化；用真实期权价格、按买卖价成交、2012 年起，大约是 30%，最大回撤相近（约 −80%）。
+3. **The optimisation helped only a little.** Harvesting at Δ 0.95 instead of 0.90 lifted out-of-sample CAGR from 30.96% to 31.91% and Sharpe from 0.68 to 0.71, and the drawdown eased from −71.3% to −67.8%. The 0.60 / 0.95 cell scored almost the same in-sample (0.775), so this is a flat region, and the gain is within noise.
+   **优化帮助有限**：收割 Δ 从 0.90 调到 0.95，样本外年化 30.96% → 31.91%、夏普 0.68 → 0.71、回撤 −71.3% → −67.8%。0.60 / 0.95 在样本内几乎打平（0.775），属于平坦区域，提升在噪音范围内。
+4. **This replaces the earlier QC Research result (3.0% CAGR, −86% max DD).** That notebook marked options on daily closes that were often stale. This LEAN version marks on hourly quotes, so its equity moves with QQQ instead of freezing and then jumping.
+   **这取代了之前 QC Research 笔记本的结果（年化 3.0%、回撤 −86%）**：那个版本用经常陈旧的日收盘价估值；本版用小时报价估值，净值随 QQQ 连续变动，不再长时间静止后跳变。
+
+**Data caveats · 数据注意事项：** two contracts (Dec-2015 and Jan-2016 expiries) have no QC quotes for most of 2015, so they could neither be rolled nor sold. They were exercised at expiry (three exercise events) and the resulting shares were sold the next day, which is close to closing them at intrinsic value. Positions also accumulate, as noted under Known Limitations: 37 contract lines are open at the end of the default run.
+两张合约（2015-12 与 2016-01 到期）在 2015 年大部分时间没有 QC 报价，无法展期或卖出，到期被行权（共 3 次），次日卖出正股，近似按内在价值平仓。持仓会持续累积（见「已知限制」），默认参数期末有 37 个合约持仓。
+
+To reproduce, put `qc/main.py` in a QC Python project and run it. Parameters such as `entry_delta`, `harvest_delta`, `start` and `end` can be set as project parameters. The QQQ benchmark is `qc/buyhold.py` with `qc/fees.py`; put it in its own project as `main.py`.
+复现：把 `qc/main.py` 放进 QC Python 项目即可运行，`entry_delta`、`harvest_delta`、`start`、`end` 可作为项目参数修改。QQQ 基准为 `qc/buyhold.py` + `qc/fees.py`（单独建项目，改名为 `main.py`）。
+
+---
+
 ## Changelog · 更新记录
 
 ### v1.1 — Engine bug fix: forced roll no longer creates orphaned closes
